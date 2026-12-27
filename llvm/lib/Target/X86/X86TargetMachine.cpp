@@ -14,6 +14,7 @@
 #include "MCTargetDesc/X86MCTargetDesc.h"
 #include "TargetInfo/X86TargetInfo.h"
 #include "X86.h"
+#include "X86FMAOrder.h"
 #include "X86MachineFunctionInfo.h"
 #include "X86MacroFusion.h"
 #include "X86Subtarget.h"
@@ -330,6 +331,8 @@ void X86TargetMachine::reset() {
 ScheduleDAGInstrs *
 X86TargetMachine::createMachineScheduler(MachineSchedContext *C) const {
   ScheduleDAGMILive *DAG = createSchedLive(C);
+  if (X86OrderBroadcasts && getTargetTriple().isArch64Bit())
+    DAG->addMutation(std::make_unique<X86FMAOrder>());
   DAG->addMutation(createX86MacroFusionDAGMutation());
   return DAG;
 }
