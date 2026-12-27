@@ -29,6 +29,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/CodeGen/RegAllocPBQP.h"
+#include "PBQPRepair.h"
 #include "RegisterCoalescer.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/BitVector.h"
@@ -94,6 +95,14 @@ using namespace llvm;
 static RegisterRegAlloc
 RegisterPBQPRepAlloc("pbqp", "PBQP register allocator",
                        createDefaultPBQPRegisterAllocator);
+
+static cl::opt<unsigned> PBQPRepair(
+    "pbqp-repair", cl::Hidden, cl::init(0),
+    cl::desc("Maximum changed vertices per spill rescue (zero disables repair)"));
+
+static cl::opt<bool> PBQPReport(
+    "pbqp-report", cl::Hidden, cl::init(false),
+    cl::desc("Report PBQP phase times and selections before and after repair"));
 
 static cl::opt<bool>
 PBQPCoalescing("pbqp-coalescing",
@@ -874,7 +883,8 @@ bool RegAllocPBQP::runOnMachineFunction(MachineFunction &MF) {
       }
 #endif
 
-      PBQP::Solution Solution = PBQP::RegAlloc::solve(G);
+      PBQP::Solution Solution = PBQP::RegAlloc::solveWithRepair(
+          G, Round, PBQPRepair, PBQPReport);
       PBQPAllocComplete = mapPBQPToRegAlloc(G, Solution, VRM, *VRegSpiller);
       ++Round;
     }
