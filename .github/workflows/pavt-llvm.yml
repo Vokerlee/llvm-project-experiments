@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/pavt-llvm.yml
       - cmake/**
+      - libc/**
       - llvm/**
 
 permissions:
@@ -25,6 +26,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             cmake
+            libc
             llvm
             third-party
 
