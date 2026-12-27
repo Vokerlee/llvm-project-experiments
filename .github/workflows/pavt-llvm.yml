@@ -1,0 +1,92 @@
+name: PaVT LLVM tools
+
+on:
+  push:
+    branches: [pavt-2027-pbqp]
+    paths:
+      - .github/workflows/pavt-llvm.yml
+      - cmake/**
+      - llvm/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pavt-llvm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            cmake
+            llvm
+            third-party
+
+      - name: Configure LLVM with PBQP graph dumps
+        run: |
+          set -euxo pipefail
+          df -h .
+          clang++ --version
+          cmake -S llvm -B build -G Ninja \
+              -DCMAKE_C_COMPILER=clang \
+              -DCMAKE_CXX_COMPILER=clang++ \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DLLVM_ENABLE_ASSERTIONS=ON \
+              -DLLVM_TARGETS_TO_BUILD='X86;AMDGPU;NVPTX' \
+              -DLLVM_USE_LINKER=lld \
+              -DLLVM_PARALLEL_LINK_JOBS=1 \
+              -DLLVM_INCLUDE_EXAMPLES=OFF \
+              -DLLVM_INCLUDE_BENCHMARKS=OFF \
+              -DLLVM_INCLUDE_TESTS=OFF
+
+      - name: Build compiler tools
+        run: cmake --build build --parallel 4 --target llc opt llvm-as llvm-objdump llvm-config
+
+      - name: Package tools
+        run: |
+          set -euxo pipefail
+          mkdir -p dist/bin
+          for tool in llc opt llvm-as llvm-objdump; do
+              install -s build/bin/"$tool" dist/bin/
+          done
+          git rev-parse HEAD > dist/revision.txt
+          build/bin/llvm-config --assertion-mode --targets-built > dist/config.txt
+          dist/bin/llc --version | tee dist/version.txt
+          tar -czf llvm-pavt-linux-x86_64.tar.gz -C dist .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: llvm-pavt-${{ github.sha }}
+          path: llvm-pavt-linux-x86_64.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Test X86 PBQP allocation and GPU code generation
+        run: |
+          set -euxo pipefail
+          export PATH="$PWD/dist/bin:$PATH"
+          mkdir smoke
+          cd smoke
+          cat > probe.ll <<'EOF'
+          define i32 @probe(i32 %a, i32 %b, i32 %c) {
+            %p = mul i32 %a, %b
+            %r = add i32 %p, %c
+            ret i32 %r
+          }
+          EOF
+          llvm-as probe.ll -o probe.bc
+          opt -passes=verify -disable-output probe.bc
+          llc -mtriple=x86_64-unknown-linux-gnu -enable-new-pm=false \
+              -regalloc=pbqp -pbqp-dump-graphs -filetype=obj probe.bc -o probe.o
+          llvm-objdump -d probe.o
+          find . -name '*.pbqpgraph' -size +0c -print | grep .
+          llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1201 probe.bc -o probe.amdgpu.s
+          llc -mtriple=nvptx64-nvidia-cuda -mcpu=sm_80 probe.bc -o probe.ptx
+          test -s probe.amdgpu.s
+          test -s probe.ptx
