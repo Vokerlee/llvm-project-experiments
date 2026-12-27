@@ -33,3 +33,27 @@ zero is a spill. A zero cap disables rescues. Phase counters omit
 printing, object destruction and mapping to registers. Run again without
 reporting and dumps for compiler timings. The graph text has rounded
 entries. Check feasibility and compare candidates within the same round.
+## Cross-clique proposals
+
+Two independent flags can be used without the original free-register
+repair. Both default to false. With either flag set, up to eight sweeps
+follow that repair. Each sweep selects only the best feasible gain above
+1e-6 and stops when no qualifying improvement exists.
+
+* `-pbqp-chains` starts with a cheaper register at one assigned vertex.
+  A direct blocker must take the register being vacated. Propagate this
+  constraint through the conflict component. Reject ambiguous aliases,
+  missing options or incompatible forced edits. This can change several
+  vertices without changing the spill set.
+* `-pbqp-stars` affects only round zero. For each spilled value and
+  candidate register, identify the unique holder preventing assignment.
+  For one holder, test pairs of distinct requesters. Spilling the holder
+  and satisfying both requests removes one spill from the current graph.
+  Exclude holders with infinite or maximum-weight spill cost. Subsequent
+  allocation rounds can introduce new intervals.
+
+Check all edges touching a proposed edit against the simultaneous
+assignment. The counter for attempted changes includes chain roots and
+pairs of requests, even if they fail. An accepted move counts once
+regardless of its size. Reported moved vertices are cumulative and may
+include repeated edits. Neither flag predicts instruction latency.
