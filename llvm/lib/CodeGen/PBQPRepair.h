@@ -115,6 +115,144 @@ class InterferenceRepair {
     Moved += Best.size();
   }
 
+  using ChoiceChange = std::pair<unsigned, unsigned>;
+  using Changes = SmallVector<ChoiceChange, 8>;
+  static constexpr unsigned Inactive = std::numeric_limits<unsigned>::max();
+
+  // All proposals in a sweep read the same assignment. Commit one best
+  // strictly improving change, then rebuild the proposals.
+  bool improve(bool Chains, bool Stars) {
+    std::vector<unsigned> Trial(Nodes.size(), Inactive);
+    Changes Best;
+    double BestGain = 1e-6;
+    auto clear = [&](const Changes &Edit) {
+      for (const auto &Item : Edit)
+        Trial[Item.first] = Inactive;
+    };
+    auto consider = [&](const Changes &Edit) {
+      double Gain = 0;
+      for (auto [I, A] : Edit) {
+        const auto &V = Nodes[I];
+        Gain += double((*V.Costs)[V.Choice]) - (*V.Costs)[A];
+      }
+      if (Gain <= BestGain)
+        return;
+      for (auto [I, A] : Edit)
+        for (const Arc &E : Nodes[I].Adj) {
+          auto B = Trial[E.Other];
+          if (E.forbids(A, B == Inactive ? Nodes[E.Other].Choice : B))
+            return;
+        }
+      BestGain = Gain;
+      Best = Edit;
+    };
+
+    if (Chains) {
+      for (unsigned I = 0; I < Nodes.size(); ++I) {
+        const auto &Root = Nodes[I];
+        if (!Root.Choice)
+          continue;
+        for (unsigned A = 1; A < Root.Costs->getLength(); ++A) {
+          if ((*Root.Costs)[A] >= (*Root.Costs)[Root.Choice])
+            continue;
+          ++Tried;
+          Changes Edit{{I, A}};
+          Trial[I] = A;
+          // Infer the departing register from the original hard-conflict
+          // matrix. Do not equate numerically identical option indices.
+          bool Valid = true;
+          for (unsigned K = 0; Valid && K < Edit.size(); ++K) {
+            const auto [U, Next] = Edit[K];
+            const auto &From = Nodes[U];
+            for (const Arc &E : From.Adj) {
+              const auto &To = Nodes[E.Other];
+              const auto B = Trial[E.Other];
+              if (!E.forbids(Next, B == Inactive ? To.Choice : B))
+                continue;
+              if (B != Inactive || !To.Choice) {
+                Valid = false;
+                break;
+              }
+              unsigned Alt = 0;
+              for (unsigned C = 1; C < To.Costs->getLength(); ++C) {
+                if (!std::isfinite((*To.Costs)[C]) ||
+                    !E.forbids(From.Choice, C))
+                  continue;
+                if (Alt) {
+                  Alt = 0;
+                  break;
+                }
+                Alt = C;
+              }
+              if (!Alt) {
+                Valid = false;
+                break;
+              }
+              Trial[E.Other] = Alt;
+              Edit.emplace_back(E.Other, Alt);
+            }
+          }
+          if (Valid)
+            consider(Edit);
+          clear(Edit);
+        }
+      }
+    }
+
+    if (Stars) {
+      // Group register requests by their sole holder. It is profitable
+      // to release one register if two compatible requests can share it.
+      std::vector<Changes> Offers(Nodes.size());
+      for (unsigned I = 0; I < Nodes.size(); ++I) {
+        const auto &V = Nodes[I];
+        if (V.Choice)
+          continue;
+        for (unsigned A = 1; A < V.Costs->getLength(); ++A) {
+          if (!std::isfinite((*V.Costs)[A]))
+            continue;
+          unsigned Holder = Inactive;
+          for (const Arc &E : V.Adj)
+            if (E.forbids(A, Nodes[E.Other].Choice)) {
+              if (Holder != Inactive) {
+                Holder = Inactive;
+                break;
+              }
+              Holder = E.Other;
+            }
+          if (Holder != Inactive && Nodes[Holder].Choice &&
+              (*Nodes[Holder].Costs)[0] < std::numeric_limits<PBQPNum>::max())
+            Offers[Holder].emplace_back(I, A);
+        }
+      }
+      for (unsigned H = 0; H < Offers.size(); ++H) {
+        const auto &Group = Offers[H];
+        Trial[H] = 0;
+        for (unsigned K = 0; K < Group.size(); ++K) {
+          const auto [I, A] = Group[K];
+          Trial[I] = A;
+          for (unsigned L = 0; L < K; ++L) {
+            const auto [J, B] = Group[L];
+            if (I == J)
+              continue;
+            ++Tried;
+            Trial[J] = B;
+            consider(Changes{{H, 0}, {I, A}, {J, B}});
+            Trial[J] = Inactive;
+          }
+          Trial[I] = Inactive;
+        }
+        Trial[H] = Inactive;
+      }
+    }
+    if (Best.empty())
+      return false;
+    for (auto [I, A] : Best)
+      Nodes[I].Choice = A;
+    ++Accepted;
+    Moved += Best.size();
+    return true;
+  }
+
 public:
   explicit InterferenceRepair(const PBQPRAGraph &G) {
     for (auto I : G.nodeIds()) {
@@ -141,8 +279,8 @@ public:
     }
   }
 
-  void apply(Solution &S, unsigned MaxMoved) {
-    if (!Supported || !MaxMoved)
+  void apply(Solution &S, unsigned MaxMoved, bool Chains, bool Stars) {
+    if (!Supported || !(MaxMoved || Chains || Stars))
       return;
     for (unsigned I = 0; I < Nodes.size(); ++I) {
       auto &V = Nodes[I];
@@ -158,9 +296,14 @@ public:
           Supported = false;
           return;
         }
-    for (unsigned I = 0; I < Nodes.size(); ++I)
-      if (Nodes[I].Choice == 0)
-        rescue(I, MaxMoved);
+    if (MaxMoved)
+      for (unsigned I = 0; I < Nodes.size(); ++I)
+        if (Nodes[I].Choice == 0)
+          rescue(I, MaxMoved);
+    if (Chains || Stars)
+      for (unsigned Sweep = 0; Sweep != 8; ++Sweep)
+        if (!improve(Chains, Stars))
+          break;
     if (Accepted)
       for (unsigned I = 0; I < Nodes.size(); ++I)
         S.setSelection(I, Nodes[I].Choice);
@@ -173,8 +316,8 @@ public:
 };
 
 inline Solution solveWithRepair(PBQPRAGraph &G, unsigned Round,
-                                unsigned MaxMoved, bool Report) {
-  if (!Report && !MaxMoved)
+                                unsigned MaxMoved, bool Report, bool Chains, bool Stars) {
+  if (!Report && !MaxMoved && !Chains && !Stars)
     return solve(G);
   using Clock = std::chrono::steady_clock;
   auto Start = Clock::now();
@@ -187,7 +330,7 @@ inline Solution solveWithRepair(PBQPRAGraph &G, unsigned Round,
     for (auto I : G.nodeIds())
       Before.push_back(S.getSelection(I));
   auto BeginRepair = Clock::now();
-  Repair.apply(S, MaxMoved);
+  Repair.apply(S, MaxMoved, Chains, Stars && Round == 0);
   auto Done = Clock::now();
   if (Report) {
     auto NS = [](auto D) {

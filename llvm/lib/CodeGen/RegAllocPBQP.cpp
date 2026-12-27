@@ -100,6 +100,14 @@ static cl::opt<unsigned> PBQPRepair(
     "pbqp-repair", cl::Hidden, cl::init(0),
     cl::desc("Maximum changed vertices per spill rescue (zero disables repair)"));
 
+static cl::opt<bool> PBQPChains(
+    "pbqp-chains", cl::Hidden, cl::init(false),
+    cl::desc("Test alternating register changes after PBQP allocation"));
+
+static cl::opt<bool> PBQPStars(
+    "pbqp-stars", cl::Hidden, cl::init(false),
+    cl::desc("Trade one assigned holder for two spills in PBQP round zero"));
+
 static cl::opt<bool> PBQPReport(
     "pbqp-report", cl::Hidden, cl::init(false),
     cl::desc("Report PBQP phase times and selections before and after repair"));
@@ -884,7 +892,7 @@ bool RegAllocPBQP::runOnMachineFunction(MachineFunction &MF) {
 #endif
 
       PBQP::Solution Solution = PBQP::RegAlloc::solveWithRepair(
-          G, Round, PBQPRepair, PBQPReport);
+          G, Round, PBQPRepair, PBQPReport, PBQPChains, PBQPStars);
       PBQPAllocComplete = mapPBQPToRegAlloc(G, Solution, VRM, *VRegSpiller);
       ++Round;
     }
